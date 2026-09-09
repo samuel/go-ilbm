@@ -1,0 +1,50 @@
+How the golden records were verified
+====================================
+
+Every record in golden.txt was checked against ffmpeg, which carries an independent
+IFF ILBM/PBM/ACBM decoder (libavcodec's iff_ilbm), by rendering both to raw RGBA and
+comparing byte for byte:
+
+    go test ./ilbm/ -save
+    ffmpeg -i ilbm/testdata/NAME -pix_fmt rgba -f rawvideo ref.raw
+    ffmpeg -i ilbm/testout/NAME.png -pix_fmt rgba -f rawvideo our.raw
+    cmp ref.raw our.raw
+
+Fifteen of the seventeen fixtures agree byte for byte. That covers the interleaved,
+chunky and contiguous layouts, both compression settings, HAM6, HAM8, Extra HalfBrite,
+a mask plane, a transparent color index, 24 and 32 bitplanes, plane counts from 1 to 8,
+and widths whose scanline padding is not a whole byte. In particular it settles two
+choices the format does not pin down: that a HAM scanline starts from palette entry 0,
+and that Extra HalfBrite halves each component with an integer divide.
+
+Two fixtures disagree, both deliberately, and both are cases where this package is
+right and ffmpeg is not.
+
+gen-cmap4bit-none.iff — 4-bit palette scaling
+---------------------------------------------
+
+The fixture's CMAP holds components whose low nibble is empty, which is how the
+original Amiga chip set stored its 4-bit palette: the value is already left-shifted,
+so an all-ones component is 0xf0. This package repeats the nibble into the low one
+(v | v>>4), giving 0xff; ffmpeg reads the byte literally, giving 0xf0.
+
+237 of 340 bytes differ, all of them by the low nibble of a component. Reading such a
+file literally renders it about 6% dark and can never reach full white. The cost of the
+heuristic is that a palette whose components genuinely are all multiples of 16 — a
+2-bits-per-channel palette, say — is brightened by up to one step, which is not visible.
+
+gen-1plane-byterun1.iff — the palette generated for a file with no CMAP
+-----------------------------------------------------------------------
+
+A 1 bitplane file with no CMAP chunk has no palette to read, so one is generated. This
+package generates an even ramp over the full range, `i * 255 / (n-1)`, which for two
+entries is black and white. ffmpeg divides by the entry count rather than one less, so
+its second entry is 127: a monochrome image comes out black and mid-gray.
+
+126 of 340 bytes differ, all of them set pixels. A 1-bit image is black and white.
+
+Nothing here is a reason to change golden.txt
+---------------------------------------------
+
+A diff in golden.txt means decoded output changed. Judge it with `-save` and rerun the
+comparison above before regenerating, and never regenerate to turn a red test green.

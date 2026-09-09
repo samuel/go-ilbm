@@ -1,0 +1,24 @@
+# Golden decode records: the decoded output every fixture must keep producing.
+#
+# Regenerate with `go test ./ilbm/ -update`. A diff here means decoded output
+# changed: judge it by eye with `go test ./ilbm/ -save` before committing. See
+# golden-ilbm.txt for how the values were verified in the first place.
+#
+# name  type  bounds  stride  palette(count/hash)  pixels(hash)
+angel.lbm                    *image.Paletted  (0,0)-(640,480)    stride=640   16/120fa3cb      48595b63ad529d3f
+deep24-byterun1.iff          *image.RGBA      (0,0)-(80,80)      stride=320   -                6a87edcd66a1d992
+deep24-none.iff              *image.RGBA      (0,0)-(80,80)      stride=320   -                6a87edcd66a1d992
+gen-1plane-byterun1.iff      *image.Paletted  (0,0)-(17,5)       stride=17    2/8e333fba       ff3787a8fe7bf618
+gen-acbm-4plane.iff          *image.Paletted  (0,0)-(24,8)       stride=24    16/935baf1f      786d0730d4da7632
+gen-cmap4bit-none.iff        *image.Paletted  (0,0)-(17,5)       stride=17    16/689de3b2      766930ef27db7ba2
+gen-deep32-byterun1.iff      *image.NRGBA     (0,0)-(8,4)        stride=32    -                887cc39ed2629e0a
+gen-ehb-none.iff             *image.Paletted  (0,0)-(32,16)      stride=32    64/f0b1a29a      f9fa630dd3f1e532
+gen-ham6-byterun1.iff        *image.RGBA      (0,0)-(32,16)      stride=128   -                b941c75217743698
+gen-ham8-byterun1.iff        *image.RGBA      (0,0)-(32,16)      stride=128   -                4c9caaba4272d883
+gen-mask-4plane.iff          *image.NRGBA     (0,0)-(24,8)       stride=96    -                5d150f413ec26c6c
+gen-pbm8-none.lbm            *image.Paletted  (0,0)-(21,6)       stride=21    256/62109b85     b25df8367c9b6fbb
+gen-planar3-oddwidth.iff     *image.Paletted  (0,0)-(17,5)       stride=17    8/fb61a27d       b075aa176c3cb607
+gen-transparent-8plane.iff   *image.Paletted  (0,0)-(24,8)       stride=24    256/18249300     61d2512de7703caf
+imp9covr.lbm                 *image.Paletted  (0,0)-(640,480)    stride=640   16/a4906010      67a956b9cad6317a
+ra.lbm                       *image.Paletted  (0,0)-(320,200)    stride=320   256/85e8f05d     403b6c17a4cdfe5d
+vic_luci.lbm                 *image.Paletted  (0,0)-(320,200)    stride=320   256/2b86467a     3fb4b40917d41ecf

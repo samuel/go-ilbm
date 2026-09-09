@@ -1,0 +1,47 @@
+Where the fixtures came from, and what each one is for
+=====================================================
+
+A fixture earns its place by reaching a decode path no other fixture reaches. Do not
+add one without naming that path, and prefer a generated file over a real-world one
+when the path is a layout detail.
+
+Real-world files
+----------------
+
+Four Deluxe Paint files from 1996, and two deep bitmaps from the local image-format
+corpus. These are the ground truth for the layouts that matter in practice; the
+generated files below cover what they do not.
+
+  angel.lbm         FORM ILBM, 640x480, 4 bitplanes, ByteRun1, CMAP of 16, TINY.
+                    The interleaved planar layout at a sub-8 plane count, with a
+                    16-entry grayscale palette. Also the file the malformed-input
+                    tests mutate, since its BMHD is the first chunk and its BODY is
+                    the last.
+  imp9covr.lbm      The same shape with a full-color 16-entry palette, so a palette
+                    regression cannot hide behind a grayscale ramp.
+  ra.lbm            FORM PBM, 320x200, 8 bits per pixel, CMAP of 256, DPPS, 16 CRNG
+                    chunks, the largest TINY. The chunky layout and the color-cycling
+                    ranges.
+  vic_luci.lbm      A second chunky file, whose BMHD page size (640x480) disagrees
+                    with its image size (320x200).
+  deep24-none.iff   FORM ILBM, 80x80, 24 bitplanes, uncompressed, no CMAP. The only
+                    uncompressed real file, the only one with no palette at all, and
+                    half of the pair that proves compression is lossless.
+  deep24-byterun1.iff  The same image ByteRun1 compressed. Its pixel hash in
+                    golden.txt is identical to deep24-none.iff's, which is the check.
+
+The two .iff files are `uncompressed.iff` and `compressed.iff` from the local
+images-test-files corpus, renamed for what they are.
+
+Generated files
+---------------
+
+Everything named gen-* is built in memory by testImage.build in build_test.go and
+written out by `go test ./ilbm/ -update`. The bytes on disk and the builder are kept
+in step by TestGeneratedFixtures, in both directions, so a fixture cannot drift away
+from the values the pixel assertions in generated_test.go expect. That is what lets
+those tests assert exact pixels instead of just that decoding did not fail.
+
+They exist because no real file on hand covers HAM, Extra HalfBrite, ACBM, a mask
+plane, a 4-bit palette, an odd plane count, or 32 bitplanes. generated() in
+generated_test.go states what each one is the only file to reach.
