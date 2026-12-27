@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -86,6 +87,20 @@ func FuzzDecode(f *testing.F) {
 				}
 			}
 		}
+		x, err := DecodeFile(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("Decode succeeded but DecodeFile failed: %v", err)
+		}
+		if !reflect.DeepEqual(x.Image, img) {
+			t.Fatal("DecodeFile returned a different image from Decode")
+		}
+		if pal, ok := x.Thumbnail.(*image.Paletted); ok {
+			for _, ix := range pal.Pix {
+				if int(ix) >= len(pal.Palette) {
+					t.Fatalf("thumbnail index %d is outside a palette of %d entries", ix, len(pal.Palette))
+				}
+			}
+		}
 		// At has to work everywhere in bounds.
 		_ = img.At(b.Min.X, b.Min.Y)
 		_ = img.At(b.Max.X-1, b.Max.Y-1)
@@ -121,6 +136,24 @@ func fuzzSeeds() map[string][]byte {
 		"ham-without-camg": (&testImage{
 			form: FormILBM, planes: 6, compress: CompressionNone, w: 4, h: 2,
 			palette: colorRamp(16), values: rampValues(4, 2, 64)}).build(),
+		// A DRNG whose record counts describe more bytes than the chunk holds, which
+		// is the one place a count in a payload sizes a slice.
+		"drng-lying-counts": rawForm(FormILBM,
+			bmhd(BitMapHeader{Width: 4, Height: 2, NPlanes: 1}),
+			rawChunk(idDRNG, []byte{0, 31, 0x40, 0x00, 0, 1, 0xff, 0xff}),
+			rawChunk(idBODY, []byte{0, 0})),
+		// A second BMHD after the body, disagreeing with the first about the mask
+		// plane and about the depth the preview would be decoded at.
+		"late-bmhd-mask": rawForm(FormILBM,
+			bmhd(BitMapHeader{Width: 8, Height: 2, NPlanes: 1, Masking: MaskHasMask}),
+			rawChunk(idTINY, make([]byte, 12)),
+			rawChunk(idBODY, make([]byte, 8)),
+			bmhd(BitMapHeader{Width: 8, Height: 2, NPlanes: 1})),
+		"late-bmhd-planes": rawForm(FormILBM,
+			bmhd(BitMapHeader{Width: 8, Height: 2, NPlanes: 1}),
+			rawChunk(idTINY, append([]byte{0, 8, 0, 1}, bytes.Repeat([]byte{0xff}, 16)...)),
+			rawChunk(idBODY, make([]byte, 4)),
+			bmhd(BitMapHeader{Width: 8, Height: 2, NPlanes: 8})),
 		"odd-chunk-without-pad": rawForm(FormILBM,
 			rawChunkSized(idNAME, []byte("odd"), 3, false),
 			bmhd(BitMapHeader{Width: 4, Height: 2, NPlanes: 1}),

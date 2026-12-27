@@ -3,7 +3,7 @@ package ilbm
 import (
 	"bytes"
 	"encoding/binary"
-	"image"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -31,13 +31,26 @@ func TestParseCRNG(t *testing.T) {
 			name: "an active range",
 			// Two pad bytes, rate 16384, flags 1, then low and high.
 			payload: []byte{0, 0, 0x40, 0x00, 0, 1, 16, 31},
-			want:    ColorRange{Low: 16, High: 31, Rate: 16384, Active: true},
+			want:    ColorRange{Kind: RangeCRNG, Low: 16, High: 31, Rate: 16384, Active: true},
+			wantOK:  true,
+		},
+		{
+			name: "a reversed range",
+			// Flags 3: active, and bit 1 says it cycles towards lower indices.
+			payload: []byte{0, 0, 0x40, 0x00, 0, 3, 16, 31},
+			want:    ColorRange{Kind: RangeCRNG, Low: 16, High: 31, Rate: 16384, Active: true, Reverse: true},
+			wantOK:  true,
+		},
+		{
+			name:    "rate 36, which means not cycling whatever the flag says",
+			payload: []byte{0, 0, 0, 36, 0, 1, 16, 31},
+			want:    ColorRange{Kind: RangeCRNG, Low: 16, High: 31, Rate: 36},
 			wantOK:  true,
 		},
 		{
 			name:    "a stopped range, which is what the fixtures carry",
 			payload: []byte{0, 0, 0, 0, 0, 0, 32, 47},
-			want:    ColorRange{Low: 32, High: 47},
+			want:    ColorRange{Kind: RangeCRNG, Low: 32, High: 47},
 			wantOK:  true,
 		},
 		{
@@ -82,7 +95,8 @@ func TestParseCCRT(t *testing.T) {
 			name:    "cycling forwards",
 			payload: payload(1, 4, 9, 0, 250000),
 			want: ColorRange{
-				Low: 4, High: 9, Interval: 250 * time.Millisecond, Active: true,
+				Kind: RangeCCRT,
+				Low:  4, High: 9, Interval: 250 * time.Millisecond, Active: true,
 			},
 			wantOK: true,
 		},
@@ -90,7 +104,8 @@ func TestParseCCRT(t *testing.T) {
 			name:    "cycling backwards",
 			payload: payload(-1, 4, 9, 2, 0),
 			want: ColorRange{
-				Low: 4, High: 9, Interval: 2 * time.Second, Active: true, Reverse: true,
+				Kind: RangeCCRT,
+				Low:  4, High: 9, Interval: 2 * time.Second, Active: true, Reverse: true,
 			},
 			wantOK: true,
 		},
@@ -98,7 +113,8 @@ func TestParseCCRT(t *testing.T) {
 			name:    "stopped",
 			payload: payload(0, 0, 15, 1, 500000),
 			want: ColorRange{
-				Low: 0, High: 15, Interval: 1500 * time.Millisecond,
+				Kind: RangeCCRT,
+				Low:  0, High: 15, Interval: 1500 * time.Millisecond,
 			},
 			wantOK: true,
 		},
@@ -121,18 +137,62 @@ func TestParseCCRT(t *testing.T) {
 }
 
 func TestParseDRNG(t *testing.T) {
-	// Low, high, rate, flags, then counts of the variable-length records that
-	// follow, which describe true-color cells this package does not animate.
-	got, ok := parseDRNG([]byte{8, 24, 0x40, 0x00, 0, 1, 2, 3})
-	if !ok {
-		t.Fatal("parseDRNG rejected a valid chunk")
-	}
-	want := ColorRange{Low: 8, High: 24, Rate: 16384, Active: true}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("range = %+v, want %+v", got, want)
-	}
-	if _, ok := parseDRNG([]byte{8, 24, 0}); ok {
-		t.Error("parseDRNG accepted a chunk too short to parse")
+	// Low, high, rate, flags, then the counts of the DColor and DIndex records
+	// that follow, then those records.
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		want    ColorRange
+		wantOK  bool
+	}{
+		{
+			name:    "no records, so an ordinary range",
+			payload: []byte{8, 24, 0x40, 0x00, 0, 1, 0, 0},
+			want:    ColorRange{Kind: RangeDRNG, Low: 8, High: 24, Rate: 16384, Active: true},
+			wantOK:  true,
+		},
+		{
+			name: "one literal color and two bound cells",
+			payload: []byte{
+				8, 24, 0x40, 0x00, 0, 1, 1, 2,
+				3, 0x11, 0x22, 0x33, // DColor: cell 3 holds an RGB triple
+				0, 8, // DIndex: cell 0 drives palette entry 8
+				5, 20, // DIndex: cell 5 drives palette entry 20
+			},
+			want: ColorRange{
+				Kind: RangeDRNG,
+				Low:  8, High: 24, Rate: 16384, Active: true,
+				TrueColors: []DRNGColor{{Cell: 3, R: 0x11, G: 0x22, B: 0x33}},
+				Registers:  []DRNGIndex{{Cell: 0, Index: 8}, {Cell: 5, Index: 20}},
+			},
+			wantOK: true,
+		},
+		{
+			name:    "the CRNG reverse bit is not a direction",
+			payload: []byte{8, 24, 0x40, 0x00, 0, 3, 0, 0},
+			want:    ColorRange{Kind: RangeDRNG, Low: 8, High: 24, Rate: 16384, Active: true},
+			wantOK:  true,
+		},
+		{
+			name: "counts that overrun the payload",
+			// Two DIndex records promised, one delivered.
+			payload: []byte{8, 24, 0x40, 0x00, 0, 1, 0, 2, 0, 8},
+		},
+		{
+			name:    "too short to parse",
+			payload: []byte{8, 24, 0},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := parseDRNG(tc.payload)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
+			}
+			if ok && !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("range = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -144,22 +204,19 @@ func TestColorRangesFromFile(t *testing.T) {
 		form: FormILBM, planes: 4, compress: CompressionNone, w: 8, h: 2,
 		palette: colorRamp(16), values: rampValues(8, 2, 16),
 	}
-	ti.extra = []struct {
-		id      string
-		payload []byte
-	}{
+	ti.extra = []extraChunk{
 		{idCRNG, []byte{0, 0, 0x40, 0x00, 0, 1, 16, 31}},
 		{idCCRT, []byte{0xff, 0xff, 4, 9, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0}},
-		{idDRNG, []byte{8, 24, 0, 0, 0, 0, 0, 0}},
+		{idDRNG, []byte{8, 24, 0, 0, 0, 0, 0, 1, 2, 9}},
 	}
-	x, err := DecodeExtended(bytes.NewReader(ti.build()))
+	x, err := DecodeFile(bytes.NewReader(ti.build()))
 	if err != nil {
-		t.Fatalf("DecodeExtended: %v", err)
+		t.Fatalf("DecodeFile: %v", err)
 	}
 	want := []ColorRange{
-		{Low: 16, High: 31, Rate: 16384, Active: true},
-		{Low: 4, High: 9, Interval: 2 * time.Second, Active: true, Reverse: true},
-		{Low: 8, High: 24},
+		{Kind: RangeCRNG, Low: 16, High: 31, Rate: 16384, Active: true},
+		{Kind: RangeCCRT, Low: 4, High: 9, Interval: 2 * time.Second, Active: true, Reverse: true},
+		{Kind: RangeDRNG, Low: 8, High: 24, Registers: []DRNGIndex{{Cell: 2, Index: 9}}},
 	}
 	if !reflect.DeepEqual(x.ColorRanges, want) {
 		t.Errorf("ColorRanges = %+v, want %+v", x.ColorRanges, want)
@@ -175,19 +232,17 @@ func TestMetadataChunks(t *testing.T) {
 		palette: colorRamp(16), values: rampValues(8, 2, 16),
 		viewMode: ModeHires | ModeLace,
 	}
-	ti.extra = []struct {
-		id      string
-		payload []byte
-	}{
+	ti.extra = []extraChunk{
 		{idGRAB, []byte{0xff, 0xfe, 0x00, 0x03}},
 		{idDPI, []byte{0, 72, 0, 96}},
 		{idNAME, []byte("a title\x00")},
 		{idANNO, []byte("made with something")},
 		{idCOPY, []byte("(c) nobody")},
+		{idANNO, []byte("a second note")},
 	}
-	x, err := DecodeExtended(bytes.NewReader(ti.build()))
+	x, err := DecodeFile(bytes.NewReader(ti.build()))
 	if err != nil {
-		t.Fatalf("DecodeExtended: %v", err)
+		t.Fatalf("DecodeFile: %v", err)
 	}
 	if x.ViewMode != ModeHires|ModeLace {
 		t.Errorf("ViewMode = %#x, want %#x", uint32(x.ViewMode), uint32(ModeHires|ModeLace))
@@ -198,59 +253,59 @@ func TestMetadataChunks(t *testing.T) {
 	if x.Grab == nil || x.Grab.X != -2 || x.Grab.Y != 3 {
 		t.Errorf("Grab = %v, want (-2,3)", x.Grab)
 	}
-	if x.DPI.X != 72 || x.DPI.Y != 96 {
+	if x.DPI == nil || *x.DPI != (DPI{X: 72, Y: 96}) {
 		t.Errorf("DPI = %v, want (72,96)", x.DPI)
 	}
-	for id, want := range map[string]string{
-		idNAME: "a title",
-		idANNO: "made with something",
-		idCOPY: "(c) nobody",
-	} {
-		if got := x.Text[id]; got != want {
-			t.Errorf("Text[%q] = %q, want %q", id, got, want)
-		}
+	want := []TextChunk{
+		{idNAME, "a title"},
+		{idANNO, "made with something"},
+		{idCOPY, "(c) nobody"},
+		{idANNO, "a second note"},
 	}
-	if _, ok := x.Text[idAUTH]; ok {
-		t.Error("Text holds an entry for a chunk the file did not carry")
+	if !reflect.DeepEqual(x.Text, want) {
+		t.Errorf("Text = %q, want %q", x.Text, want)
 	}
 }
 
-// TestPaletteAfterBody covers a CMAP that follows the pixel data. No writer produces
-// one, but patching the palette in place is what keeps the image and the color model
-// DecodeConfig already reported from disagreeing.
-func TestPaletteAfterBody(t *testing.T) {
+// TestAbsentMetadata pins that a chunk the file does not carry is distinguishable from
+// one that holds zeros.
+func TestAbsentMetadata(t *testing.T) {
 	t.Parallel()
-	ti := &testImage{
-		form: FormILBM, planes: 2, compress: CompressionNone, w: 8, h: 2,
-		palette: colorRamp(4), values: rampValues(8, 2, 4),
-	}
-	file := ti.build()
-
-	// Append a second CMAP after the body and extend the FORM to cover it.
-	late := appendCMAP(grayRamp(4))
-	extra := rawChunk(idCMAP, late)
-	size := binary.BigEndian.Uint32(file[4:8])
-	//nolint:gosec // G115: test inputs are tiny.
-	binary.BigEndian.PutUint32(file[4:8], size+uint32(len(extra)))
-	file = append(file, extra...)
-
-	x, err := DecodeExtended(bytes.NewReader(file))
+	x, err := DecodeFile(bytes.NewReader(smallImage().build()))
 	if err != nil {
-		t.Fatalf("DecodeExtended: %v", err)
+		t.Fatalf("DecodeFile: %v", err)
 	}
-	for i, want := range grayRamp(4) {
-		if got := toNRGBA(x.Palette[i]); got != want {
-			t.Errorf("palette[%d] = %v, want %v from the trailing CMAP", i, got, want)
-		}
+	if x.Grab != nil || x.DPI != nil || x.Text != nil || x.Thumbnail != nil {
+		t.Errorf("Grab = %v, DPI = %v, Text = %q, Thumbnail = %v, want all nil",
+			x.Grab, x.DPI, x.Text, x.Thumbnail)
 	}
-	// The image shares that slice, so it sees the same colors.
-	pal, ok := x.Image.(*image.Paletted)
-	if !ok {
-		t.Fatalf("Decode returned %T, want *image.Paletted", x.Image)
-	}
-	for i, want := range grayRamp(4) {
-		if got := toNRGBA(pal.Palette[i]); got != want {
-			t.Errorf("image palette[%d] = %v, want %v", i, got, want)
+}
+
+func TestStrings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		v    fmt.Stringer
+		want string
+	}{
+		{MaskNone, "none"},
+		{MaskHasMask, "mask plane"},
+		{MaskHasTransparentColor, "transparent color"},
+		{MaskLasso, "lasso"},
+		{Masking(9), "Masking(9)"},
+		{CompressionNone, "none"},
+		{CompressionByteRun1, "ByteRun1"},
+		{CompressionVerticalRLE, "vertical RLE"},
+		{Compression(9), "Compression(9)"},
+		{RangeCRNG, "CRNG"},
+		{RangeCCRT, "CCRT"},
+		{RangeDRNG, "DRNG"},
+		{RangeKind(0), "RangeKind(0)"},
+		{ViewMode(0), "0"},
+		{ModeHires | ModeLace, "Lace|Hires"},
+		{ModeHAM | 0x1000, "HAM|0x1000"},
+	} {
+		if got := tc.v.String(); got != tc.want {
+			t.Errorf("String() = %q, want %q", got, tc.want)
 		}
 	}
 }

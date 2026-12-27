@@ -2,5 +2,6 @@
 ._*
 *.prof
 /.idea/
-/ilbm/testout/
+/testout/
+/cycle/testout/
 *.test

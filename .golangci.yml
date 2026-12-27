@@ -1,0 +1,50 @@
+# golangci-lint configuration. The linter set is listed explicitly rather than left
+# to `default: standard`, so that a golangci-lint release which enables a new linter
+# by default cannot turn a green CI red without a change here.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    # The standard set golangci-lint enables by default.
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    # errorlint earns its place in this package specifically: the error taxonomy is
+    # part of the API and io.EOF versus io.ErrUnexpectedEOF is a documented
+    # contract, so comparing errors with == or switching on their dynamic type is a
+    # real bug here.
+    - errorlint
+    - bodyclose
+    - copyloopvar
+    - forcetypeassert
+    - gocritic
+    - godot
+    - gosec
+    - misspell
+    - nilerr
+    - nolintlint
+    - predeclared
+    - revive
+    - unconvert
+    - usestdlibvars
+  settings:
+    misspell:
+      locale: US
+    nolintlint:
+      # A //nolint directive has to name the linter it silences and say why.
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      # Test fixtures are read from paths the tests build themselves.
+      - linters: [gosec]
+        text: "G304"
+        path: _test\.go
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

@@ -117,7 +117,7 @@ func TestHalfBritePalette(t *testing.T) {
 		color.NRGBA{R: 0xff, G: 0x80, B: 0x01, A: 0xff},
 		color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0xff},
 	}
-	pal := halfBritePalette(in)
+	pal := HalfBritePalette(in)
 	if len(pal) != 64 {
 		t.Fatalf("palette has %d entries, want 64", len(pal))
 	}

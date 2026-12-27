@@ -59,18 +59,24 @@ func hamRow(dst []byte, row []uint32, base [][3]byte, indexBits uint, mask []byt
 	}
 }
 
-// halfBritePalette expands an Extra HalfBrite palette to its full 64 entries. The
+// HalfBritePalette expands an Extra HalfBrite palette to its full 64 entries. The
 // top bitplane of an EHB image halves the brightness of the color the lower five
-// select, so index 32+i is index i at half intensity.
-func halfBritePalette(pal color.Palette) color.Palette {
+// select, so index 32+i is index i at half intensity. Only the first 32 entries of
+// pal are read; a shorter palette is padded with opaque black.
+//
+// It is exported because the half-brite entries track the live color registers on
+// hardware, so anything that changes the base 32 — palette cycling, for one — has to
+// derive the other 32 again, and one definition of the derivation is enough.
+func HalfBritePalette(pal color.Palette) color.Palette {
 	out := make(color.Palette, 2*halfBriteColors)
-	for i := range halfBriteColors {
+	base, half := out[:halfBriteColors], out[halfBriteColors:]
+	for i := range base {
 		c := color.NRGBA{A: 0xff}
 		if i < len(pal) {
 			c = toNRGBA(pal[i])
 		}
-		out[i] = c
-		out[halfBriteColors+i] = color.NRGBA{R: c.R / 2, G: c.G / 2, B: c.B / 2, A: c.A}
+		base[i] = c
+		half[i] = color.NRGBA{R: c.R / 2, G: c.G / 2, B: c.B / 2, A: c.A}
 	}
 	return out
 }

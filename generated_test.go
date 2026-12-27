@@ -101,6 +101,33 @@ func generated() []generatedFixture {
 		{"gen-pbm8-none.lbm", &testImage{
 			form: FormPBM, planes: 8, compress: CompressionNone, w: 21, h: 6,
 			palette: colorRamp(256), values: rampValues(21, 6, 256)}},
+		// The only file whose cycle ranges actually cycle: every CRNG chunk in the
+		// real fixtures is stopped. Two ranges at different rates, one reversed.
+		{"gen-crng-active.lbm", &testImage{
+			form: FormILBM, planes: 8, compress: CompressionByteRun1, w: 24, h: 8,
+			palette: colorRamp(256), values: rampValues(24, 8, 256),
+			extra: []extraChunk{
+				// Rate 16384 is one step per display frame; flags 1 is active.
+				{idCRNG, []byte{0, 0, 0x40, 0x00, 0, 1, 16, 31}},
+				// A quarter of that rate, cycling towards lower indices. The two
+				// rates and ring lengths are chosen so the loop closes: 16 entries
+				// a frame against 8 entries every fourth frame is 32 frames.
+				{idCRNG, []byte{0, 0, 0x10, 0x00, 0, 3, 64, 71}},
+			}}},
+		// The only DRNG chunk anywhere, so the only cell records: a literal color
+		// riding the ring, and bound cells that are not contiguous registers.
+		{"gen-drng-cells.iff", &testImage{
+			form: FormILBM, planes: 8, compress: CompressionNone, w: 16, h: 4,
+			palette: colorRamp(256), values: rampValues(16, 4, 256),
+			extra: []extraChunk{
+				{idDRNG, []byte{
+					0, 3, 0x40, 0x00, 0, 1, 1, 3,
+					1, 0xff, 0x00, 0x80, // cell 1 holds a literal color
+					0, 10, // cell 0 drives palette entry 10
+					2, 40, // cell 2 drives palette entry 40
+					3, 11, // cell 3 drives palette entry 11
+				}},
+			}}},
 		// The only 32 bitplane file, so the only alpha from a bitplane.
 		{"gen-deep32-byterun1.iff", &testImage{
 			form: FormILBM, planes: 32, compress: CompressionByteRun1, w: 8, h: 4,

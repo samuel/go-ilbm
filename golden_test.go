@@ -18,8 +18,8 @@ const goldenPath = "testdata/golden.txt"
 
 const goldenHeader = `# Golden decode records: the decoded output every fixture must keep producing.
 #
-# Regenerate with ` + "`go test ./ilbm/ -update`" + `. A diff here means decoded output
-# changed: judge it by eye with ` + "`go test ./ilbm/ -save`" + ` before committing. See
+# Regenerate with ` + "`go test . -update`" + `. A diff here means decoded output
+# changed: judge it by eye with ` + "`go test . -save`" + ` before committing. See
 # golden-ilbm.txt for how the values were verified in the first place.
 #
 # name  type  bounds  stride  palette(count/hash)  pixels(hash)

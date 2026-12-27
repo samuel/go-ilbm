@@ -1,6 +1,7 @@
 package ilbm
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -39,10 +40,12 @@ type iffReader struct {
 }
 
 // newIFFReader reads the FORM header from r and returns a reader positioned before
-// the first chunk, along with the form type.
+// the first chunk, along with the form type. Reads are buffered, since a chunk header
+// is only eight bytes, so r may be left positioned past the end of the FORM.
 func newIFFReader(r io.Reader) (*iffReader, string, error) {
+	br := bufio.NewReader(r)
 	var hdr [12]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+	if _, err := io.ReadFull(br, hdr[:]); err != nil {
 		return nil, "", unexpectedEOF(err)
 	}
 	if string(hdr[0:4]) != idFORM {
@@ -52,7 +55,7 @@ func newIFFReader(r io.Reader) (*iffReader, string, error) {
 	if size < 4 {
 		return nil, "", FormatError("FORM shorter than its form type")
 	}
-	return &iffReader{r: r, remain: size - 4}, string(hdr[8:12]), nil
+	return &iffReader{r: br, remain: size - 4}, string(hdr[8:12]), nil
 }
 
 // next advances to the chunk after the current one, skipping any of its payload the
@@ -114,7 +117,9 @@ func (ir *iffReader) payload() ([]byte, error) {
 	return b, nil
 }
 
-// Read reads from the current chunk's payload, reporting io.EOF at its end.
+// Read reads from the current chunk's payload, reporting io.EOF at its end. A reader
+// may return io.EOF along with the last bytes it has, which is a truncated file only
+// when the payload needed more.
 func (ir *iffReader) Read(p []byte) (int, error) {
 	if ir.left == 0 {
 		return 0, io.EOF
@@ -125,6 +130,9 @@ func (ir *iffReader) Read(p []byte) (int, error) {
 	n, err := ir.r.Read(p)
 	ir.left -= int64(n)
 	ir.remain -= int64(n)
+	if ir.left == 0 && errors.Is(err, io.EOF) {
+		err = nil
+	}
 	return n, unexpectedEOF(err)
 }
 

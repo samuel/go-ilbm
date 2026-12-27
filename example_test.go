@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/samuel/go-ilbm/ilbm"
+	"samuelks.com/ilbm"
 )
 
 // fixture reads one of the package's own sample files.
@@ -34,10 +34,9 @@ func ExampleDecode() {
 	// Output: (0,0)-(640,480) with 16 colors
 }
 
-// Reading the metadata alongside the image. ImageWithHeader embeds the image, so it
-// can be used anywhere an image.Image is expected.
-func ExampleDecodeExtended() {
-	x, err := ilbm.DecodeExtended(bytes.NewReader(fixture("ra.lbm")))
+// Reading the metadata alongside the image.
+func ExampleDecodeFile() {
+	x, err := ilbm.DecodeFile(bytes.NewReader(fixture("ra.lbm")))
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -96,10 +96,14 @@ type testImage struct {
 	// palette is written as a CMAP chunk, or omitted when nil.
 	palette []color.NRGBA
 	// extra chunks are appended after CMAP and CAMG, before the body.
-	extra []struct {
-		id      string
-		payload []byte
-	}
+	extra []extraChunk
+}
+
+// extraChunk is one chunk a test wants in the file beyond the ones build always
+// writes, as a raw payload so a test can hand the parser bytes of its own choosing.
+type extraChunk struct {
+	id      string
+	payload []byte
 }
 
 // header is the BMHD the test image describes itself with.

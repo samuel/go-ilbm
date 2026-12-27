@@ -2,18 +2,19 @@ ILBM Decoder Package for Go
 ===========================
 
 [![CI](https://github.com/samuel/go-ilbm/actions/workflows/ci.yml/badge.svg)](https://github.com/samuel/go-ilbm/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/samuel/go-ilbm/ilbm.svg)](https://pkg.go.dev/github.com/samuel/go-ilbm/ilbm)
+[![Go Reference](https://pkg.go.dev/badge/samuelks.com/ilbm.svg)](https://pkg.go.dev/samuelks.com/ilbm)
 
 This package decodes IFF interleaved bitmap images, the Amiga-era format usually
-carried in files named `.lbm` or `.iff`.
+carried in files named `.lbm` or `.iff`, and animates their color-cycling ranges.
 
-Documentation: https://pkg.go.dev/github.com/samuel/go-ilbm/ilbm
+Documentation: [ilbm](https://pkg.go.dev/samuelks.com/ilbm) (the decoder),
+[cycle](https://pkg.go.dev/samuelks.com/ilbm/cycle) (color cycling)
 
 Installation
 ------------
 
 ```sh
-go get github.com/samuel/go-ilbm/ilbm
+go get samuelks.com/ilbm
 ```
 
 Usage
@@ -27,7 +28,7 @@ alone:
 import (
 	"image"
 
-	_ "github.com/samuel/go-ilbm/ilbm"
+	_ "samuelks.com/ilbm"
 )
 
 func load(r io.Reader) (image.Image, error) {
@@ -45,7 +46,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/samuel/go-ilbm/ilbm"
+	"samuelks.com/ilbm"
 )
 
 func main() {
@@ -56,7 +57,7 @@ func main() {
 	defer f.Close()
 
 	// The concrete type depends on the variant the file uses: *image.Paletted,
-	// *image.RGBA or *image.NRGBA. Use ilbm.DecodeExtended instead to also read
+	// *image.RGBA or *image.NRGBA. Use ilbm.DecodeFile instead to also read
 	// the palette, the color-cycling ranges and the thumbnail.
 	img, err := ilbm.Decode(f)
 	if err != nil {
@@ -66,24 +67,68 @@ func main() {
 }
 ```
 
-`ilbm.DecodeExtended` returns the image together with the chunks no image type can
-carry. The result embeds the image, so it can be used anywhere an `image.Image` is
-expected:
+`ilbm.DecodeFile` returns the image together with the chunks no image type can carry:
 
 ```go
-x, err := ilbm.DecodeExtended(r)
+f, err := ilbm.DecodeFile(r)
 if err != nil {
 	return err
 }
-fmt.Println(x.FormType, x.Header.NPlanes, x.ViewMode.HAM(), len(x.ColorRanges))
-if x.Thumbnail != nil {
-	fmt.Println("preview", x.Thumbnail.Bounds())
+fmt.Println(f.FormType, f.Header.NPlanes, f.ViewMode, len(f.ColorRanges))
+for _, t := range f.Text {
+	fmt.Println(t.ID, t.Text)
+}
+if f.Thumbnail != nil {
+	fmt.Println("preview", f.Thumbnail.Bounds())
 }
 ```
 
 `ilbm.Decode` reports a malformed file as an `ilbm.FormatError` and a valid but
 unimplemented variant as an `ilbm.UnsupportedError`; a file that ends early is
-reported as `io.ErrUnexpectedEOF`, never as `io.EOF`.
+reported as `io.ErrUnexpectedEOF`, never as `io.EOF`. Damage after the pixel data is not
+an error, since the image is complete by then. Reads are buffered, so the reader may be
+left positioned past the end of the image.
+
+Color cycling
+-------------
+
+Art programs of the era animated an image by rotating a range of its palette rather
+than by redrawing it, and recorded the ranges in the `CRNG`, `CCRT` and `DRNG` chunks.
+The `cycle` package runs them. Since the pixels never change, an animation is the
+decoded image plus the sequence of palettes to draw it with:
+
+```go
+f, err := ilbm.DecodeFile(r)
+if err != nil {
+	return err
+}
+a, err := cycle.New(f, nil)
+if err != nil {
+	return err // ErrNotPaletted for a HAM, deep or masked image
+}
+for _, frame := range a.Frames() {
+	render(a.Image(), frame.Palette, frame.Delay)
+}
+```
+
+`cycle.EncodeGIF` is one such renderer:
+
+```go
+if err := cycle.EncodeGIF(w, a, nil); err != nil {
+	return err
+}
+```
+
+Everything a renderer needs is index-addressed and precomputed, so nothing after
+`cycle.New` can fail: `Len`, `PaletteAt`, `DelayAt`, `Period` and `Image`. A loop longer
+than `Options.MaxFrames` is cut short, which `Truncated` reports. A player
+that would rather run the cycling itself — in a browser, say — can take the
+normalized ranges from `Rings` instead of walking frames.
+
+The rates are relative to the display frame rate, 60Hz by default and settable to a
+PAL machine's 50 through `cycle.Options`. An image with nothing to cycle is not an
+error; it animates to a single frame with no period, which is what every real file in
+`testdata` does, since all of them were saved with cycling switched off.
 
 Supported variants
 ------------------
@@ -111,11 +156,12 @@ Within those:
 Bodies are read uncompressed or ByteRun1 compressed. A bitmap with a mask plane
 returns an `*image.NRGBA` whatever its depth, since a palette index cannot carry
 transparency; a bitmap with a transparent color index stays `*image.Paletted`, with
-that entry's alpha set to zero, as `image/gif` does.
+that entry's alpha set to zero, as `image/gif` does. The index is ignored for HAM and deep
+images.
 
 The palette, the Amiga viewport mode, the hotspot, the resolution, the color-cycling
 ranges, the text chunks and the `TINY` thumbnail are all available through
-`DecodeExtended`.
+`DecodeFile`.
 
 Not supported
 -------------
@@ -125,6 +171,8 @@ Not supported
 - The `SHAM`, `CTBL` and `PCHG` per-scanline palettes. A file using them decodes with
   its base palette, which is right for most of the image and wrong for the scanlines
   that changed the palette.
+- Cycling a HAM, deep or mask-plane image. Those decode straight to color and keep no
+  palette indices for a rotation to move, so `cycle.New` reports `ErrNotPaletted`.
 - Bitplane counts other than 1 to 8, 24 and 32.
 - `RGB8` and `RGBN` (Turbo Silver) and `DEEP` (TVPaint). Those are different formats
   that merely share the IFF container.
@@ -139,6 +187,8 @@ Notes
   decoded image's bounds, which always start at the origin.
 - The format name `image.Decode` reports for a chunky file is `"pbm"`, which is the
   form type the file itself carries. It is unrelated to netpbm's PBM.
+- Which way a range cycles is documented in
+  [`ilbm-format.md`](ilbm-format.md#color-cycling). Forward moves each color towards a higher palette entry.
 - Files from the original Amiga chip set store 4-bit palette components in the high
   nibble of each byte. When every component in a `CMAP` has an empty low nibble, the
   nibble is repeated into the low one, so that an all-ones component reaches 255

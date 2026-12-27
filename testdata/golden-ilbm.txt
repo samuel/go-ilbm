@@ -5,9 +5,9 @@ Every record in golden.txt was checked against ffmpeg, which carries an independ
 IFF ILBM/PBM/ACBM decoder (libavcodec's iff_ilbm), by rendering both to raw RGBA and
 comparing byte for byte:
 
-    go test ./ilbm/ -save
-    ffmpeg -i ilbm/testdata/NAME -pix_fmt rgba -f rawvideo ref.raw
-    ffmpeg -i ilbm/testout/NAME.png -pix_fmt rgba -f rawvideo our.raw
+    go test . -save
+    ffmpeg -i testdata/NAME -pix_fmt rgba -f rawvideo ref.raw
+    ffmpeg -i testout/NAME.png -pix_fmt rgba -f rawvideo our.raw
     cmp ref.raw our.raw
 
 Fifteen of the seventeen fixtures agree byte for byte. That covers the interleaved,

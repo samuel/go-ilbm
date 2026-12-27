@@ -2,6 +2,8 @@ package ilbm
 
 import (
 	"encoding/binary"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -61,6 +63,20 @@ const (
 	MaskLasso Masking = 3
 )
 
+func (m Masking) String() string {
+	switch m {
+	case MaskNone:
+		return "none"
+	case MaskHasMask:
+		return "mask plane"
+	case MaskHasTransparentColor:
+		return "transparent color"
+	case MaskLasso:
+		return "lasso"
+	}
+	return fmt.Sprintf("Masking(%d)", uint8(m))
+}
+
 // Compression is how the body chunk is compressed, from the compression byte of the
 // BMHD chunk.
 type Compression uint8
@@ -76,6 +92,18 @@ const (
 	CompressionVerticalRLE Compression = 2
 )
 
+func (c Compression) String() string {
+	switch c {
+	case CompressionNone:
+		return "none"
+	case CompressionByteRun1:
+		return "ByteRun1"
+	case CompressionVerticalRLE:
+		return "vertical RLE"
+	}
+	return fmt.Sprintf("Compression(%d)", uint8(c))
+}
+
 // BitMapHeader is the BMHD chunk: the dimensions, depth and encoding of the bitmap.
 // Every file must carry one, and it must precede the body chunk.
 type BitMapHeader struct {
@@ -86,7 +114,7 @@ type BitMapHeader struct {
 	Compression   Compression
 	// TransparentColor is the palette index that is transparent when Masking is
 	// MaskHasTransparentColor. It is meaningless otherwise, though writers still
-	// fill it in.
+	// fill it in, and it is not applied to HAM or deep images.
 	TransparentColor uint16
 	// XAspect and YAspect are the pixel aspect ratio, 5:6 for a 320x200 DOS mode
 	// and 1:1 for a square-pixel one. Nothing in this package corrects for it.
@@ -144,6 +172,33 @@ const (
 	ModeHires          ViewMode = 0x8000 // Hires, 640 pixels wide
 )
 
+// String lists the named bits joined by "|", followed by any others in hexadecimal.
+func (m ViewMode) String() string {
+	if m == 0 {
+		return "0"
+	}
+	var parts []string
+	for _, b := range []struct {
+		bit  ViewMode
+		name string
+	}{
+		{ModeLace, "Lace"},
+		{ModeSuperHires, "SuperHires"},
+		{ModeExtraHalfBrite, "ExtraHalfBrite"},
+		{ModeHAM, "HAM"},
+		{ModeHires, "Hires"},
+	} {
+		if m&b.bit != 0 {
+			parts = append(parts, b.name)
+			m &^= b.bit
+		}
+	}
+	if m != 0 {
+		parts = append(parts, fmt.Sprintf("%#x", uint32(m)))
+	}
+	return strings.Join(parts, "|")
+}
+
 // HAM reports whether the mode selects Hold-And-Modify.
 func (m ViewMode) HAM() bool {
 	return m&ModeHAM != 0
@@ -154,10 +209,34 @@ func (m ViewMode) ExtraHalfBrite() bool {
 	return m&ModeExtraHalfBrite != 0
 }
 
+// RangeKind is the chunk type a ColorRange came from.
+type RangeKind uint8
+
+// Range kinds. The zero value is not a valid kind.
+const (
+	RangeCRNG RangeKind = iota + 1 // Deluxe Paint
+	RangeCCRT                      // Graphicraft
+	RangeDRNG                      // Deluxe Paint IV
+)
+
+func (k RangeKind) String() string {
+	switch k {
+	case RangeCRNG:
+		return idCRNG
+	case RangeCCRT:
+		return idCCRT
+	case RangeDRNG:
+		return idDRNG
+	}
+	return fmt.Sprintf("RangeKind(%d)", uint8(k))
+}
+
 // ColorRange is one range of palette entries an art program cycled, from a CRNG,
-// CCRT or DRNG chunk. Nothing in this package animates them; they are reported so a
-// caller can.
+// CCRT or DRNG chunk. Nothing in this package animates them; the cycle package does.
 type ColorRange struct {
+	// Kind is the chunk the range came from. It says which of Rate and Interval
+	// carries the timing, and whether the cell records below are meaningful.
+	Kind      RangeKind
 	Low, High uint8 // First and last palette index in the range
 	// Rate is the CRNG and DRNG cycling rate, where 16384 is one step per frame
 	// and 0 is stopped. It is 0 for a range from a CCRT chunk.
@@ -166,12 +245,38 @@ type ColorRange struct {
 	// DRNG chunk.
 	Interval time.Duration
 	// Active reports whether the range was cycling when the file was written. For
-	// CCRT it means the direction was not 0.
+	// CCRT it means the direction was not 0. A CRNG with a rate of 36 is not active
+	// whatever its flags say.
 	Active bool
-	// Reverse reports whether the range cycled towards lower indices. Only CCRT
-	// records a direction.
+	// Reverse reports whether the range cycled towards lower indices. DRNG has no
+	// direction bit, so it is always false there.
 	Reverse bool
+	// TrueColors and Registers are the DRNG cell records, and are empty for the
+	// other two chunks. A DRNG range is a ring of cells from Low to High rather
+	// than a ring of palette entries: TrueColors seeds a cell with a literal color,
+	// Registers binds a cell to the palette entry that cell drives, and a step
+	// moves the cell contents around the ring. A DRNG carrying neither is an
+	// ordinary Low to High rotation.
+	TrueColors []DRNGColor
+	Registers  []DRNGIndex
 }
+
+// DRNGColor seeds one DRNG cell with a literal color rather than a palette entry.
+type DRNGColor struct{ Cell, R, G, B uint8 }
+
+// DRNGIndex binds one DRNG cell to the palette entry that cell drives.
+type DRNGIndex struct{ Cell, Index uint8 }
+
+// Cycle range flag bits, shared by CRNG and DRNG.
+const (
+	rngActive  = 1 // The range was cycling when the file was written
+	rngReverse = 2 // CRNG only: cycle towards lower indices
+)
+
+// rateInactive is the CRNG rate that marks a range as not cycling. The ILBM
+// specification notes that one paint program always sets the active flag and uses this
+// rate instead.
+const rateInactive = 36
 
 // parseCRNG decodes a CRNG chunk: two padding bytes, the rate, the flags, then the
 // low and high index. Deluxe Paint writes one per cycle range, active or not.
@@ -179,11 +284,15 @@ func parseCRNG(b []byte) (ColorRange, bool) {
 	if len(b) < 8 {
 		return ColorRange{}, false
 	}
+	rate := binary.BigEndian.Uint16(b[2:4])
+	flags := binary.BigEndian.Uint16(b[4:6])
 	return ColorRange{
-		Low:    b[6],
-		High:   b[7],
-		Rate:   binary.BigEndian.Uint16(b[2:4]),
-		Active: binary.BigEndian.Uint16(b[4:6])&1 != 0,
+		Kind:    RangeCRNG,
+		Low:     b[6],
+		High:    b[7],
+		Rate:    rate,
+		Active:  flags&rngActive != 0 && rate != rateInactive,
+		Reverse: flags&rngReverse != 0,
 	}, true
 }
 
@@ -197,6 +306,7 @@ func parseCCRT(b []byte) (ColorRange, bool) {
 	secs := int64(signed32(b[4:8]))
 	usecs := int64(signed32(b[8:12]))
 	return ColorRange{
+		Kind:     RangeCCRT,
 		Low:      b[2],
 		High:     b[3],
 		Interval: time.Duration(secs)*time.Second + time.Duration(usecs)*time.Microsecond,
@@ -205,19 +315,44 @@ func parseCCRT(b []byte) (ColorRange, bool) {
 	}, true
 }
 
-// parseDRNG decodes the fixed prefix of a DRNG chunk, Deluxe Paint IV's enhanced
-// cycle range: the low and high index, the rate, the flags, and counts of the
-// variable-length cell and range records that follow. Only the prefix is used, since
-// the records describe true-color cells and index ranges this package does not
-// animate.
+// parseDRNG decodes a DRNG chunk, Deluxe Paint IV's enhanced cycle range: the low and
+// high cell, the rate, the flags, counts of the two record kinds, then that many
+// DColor and DIndex records. The chunk has no direction flag, so a DRNG range never
+// cycles in reverse.
+//
+// The record counts are only trusted once the bytes they describe are present, which
+// is both the correctness check and the allocation guard: the two slices together
+// cannot exceed 255 cells of each kind. A chunk whose counts overrun its payload is
+// rejected whole, since half a ring animates worse than none.
 func parseDRNG(b []byte) (ColorRange, bool) {
 	if len(b) < 8 {
 		return ColorRange{}, false
 	}
-	return ColorRange{
+	nTrue, nRegs := int(b[6]), int(b[7])
+	if len(b) < 8+4*nTrue+2*nRegs {
+		return ColorRange{}, false
+	}
+	cr := ColorRange{
+		Kind:   RangeDRNG,
 		Low:    b[0],
 		High:   b[1],
 		Rate:   binary.BigEndian.Uint16(b[2:4]),
-		Active: binary.BigEndian.Uint16(b[4:6])&1 != 0,
-	}, true
+		Active: binary.BigEndian.Uint16(b[4:6])&rngActive != 0,
+	}
+	o := 8
+	if nTrue > 0 {
+		cr.TrueColors = make([]DRNGColor, nTrue)
+		for i := range cr.TrueColors {
+			cr.TrueColors[i] = DRNGColor{Cell: b[o], R: b[o+1], G: b[o+2], B: b[o+3]}
+			o += 4
+		}
+	}
+	if nRegs > 0 {
+		cr.Registers = make([]DRNGIndex, nRegs)
+		for i := range cr.Registers {
+			cr.Registers[i] = DRNGIndex{Cell: b[o], Index: b[o+1]}
+			o += 2
+		}
+	}
+	return cr, true
 }

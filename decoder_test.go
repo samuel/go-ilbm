@@ -77,14 +77,14 @@ func TestDecode(t *testing.T) {
 		name := filepath.Base(path)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			x, err := DecodeExtended(bytes.NewReader(readFixture(t, name)))
+			x, err := DecodeFile(bytes.NewReader(readFixture(t, name)))
 			if err != nil {
-				t.Fatalf("DecodeExtended: %v", err)
+				t.Fatalf("DecodeFile: %v", err)
 			}
 			t.Logf("%T %v form=%q planes=%d masking=%d compression=%d palette=%d ranges=%d",
-				x.Image, x.Bounds(), x.FormType, x.Header.NPlanes, x.Header.Masking,
+				x.Image, x.Image.Bounds(), x.FormType, x.Header.NPlanes, x.Header.Masking,
 				x.Header.Compression, len(x.Palette), len(x.ColorRanges))
-			if x.Bounds().Empty() {
+			if x.Image.Bounds().Empty() {
 				t.Error("decoded image has empty bounds")
 			}
 			savePNG(t, name, x.Image)
@@ -103,9 +103,9 @@ func TestThumbnail(t *testing.T) {
 	for _, name := range []string{"angel.lbm", "imp9covr.lbm", "ra.lbm", "vic_luci.lbm"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			x, err := DecodeExtended(bytes.NewReader(readFixture(t, name)))
+			x, err := DecodeFile(bytes.NewReader(readFixture(t, name)))
 			if err != nil {
-				t.Fatalf("DecodeExtended: %v", err)
+				t.Fatalf("DecodeFile: %v", err)
 			}
 			if x.Thumbnail == nil {
 				t.Fatal("Thumbnail is nil, want the TINY chunk decoded")
@@ -122,9 +122,9 @@ func TestThumbnail(t *testing.T) {
 	}
 }
 
-// TestDecodeExtendedMetadata pins the chunks the real fixtures carry, so a change to
+// TestDecodeFileMetadata pins the chunks the real fixtures carry, so a change to
 // the chunk walk that quietly stops collecting one is caught.
-func TestDecodeExtendedMetadata(t *testing.T) {
+func TestDecodeFileMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		file       string
 		formType   string
@@ -144,9 +144,9 @@ func TestDecodeExtendedMetadata(t *testing.T) {
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			t.Parallel()
-			x, err := DecodeExtended(bytes.NewReader(readFixture(t, tc.file)))
+			x, err := DecodeFile(bytes.NewReader(readFixture(t, tc.file)))
 			if err != nil {
-				t.Fatalf("DecodeExtended: %v", err)
+				t.Fatalf("DecodeFile: %v", err)
 			}
 			if x.FormType != tc.formType {
 				t.Errorf("FormType = %q, want %q", x.FormType, tc.formType)

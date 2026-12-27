@@ -25,6 +25,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -53,13 +54,22 @@ func (e UnsupportedError) Error() string {
 	return "ilbm: unsupported variant: " + string(e)
 }
 
-// ImageWithHeader is a decoded ILBM image together with the chunk metadata that the
-// image and color types have nowhere to keep. DecodeExtended returns one, and it
-// embeds the same image Decode would return, so it can be used anywhere an
-// image.Image is expected.
-type ImageWithHeader struct {
-	// Image is the decoded image itself, one of the types Decode documents.
-	image.Image
+// TextChunk is one of the text chunks of a file.
+type TextChunk struct {
+	// ID is the chunk ID: "NAME", "ANNO", "AUTH", "(c) " or "TEXT".
+	ID string
+	// Text is the chunk's bytes without any trailing NULs. The file does not record
+	// their encoding, so they may not be valid UTF-8.
+	Text string
+}
+
+// DPI is a resolution in dots per inch.
+type DPI struct{ X, Y uint16 }
+
+// File is a decoded ILBM file: its image and the chunks that describe it.
+type File struct {
+	// Image is the decoded image, one of the types Decode documents.
+	Image image.Image
 
 	// FormType is the IFF form type: FormILBM, FormPBM or FormACBM.
 	FormType string
@@ -70,7 +80,9 @@ type ImageWithHeader struct {
 	ViewMode ViewMode
 	// Palette is the palette the image was decoded with: the CMAP chunk after any
 	// 4-bit scaling and Extra HalfBrite expansion, or the generated grayscale ramp
-	// for a file with no CMAP. It is nil for a deep image, which has no palette.
+	// for a file with no CMAP. It has an entry for every value a pixel can select,
+	// so 16 for HAM6 and 64 for HAM8. It is nil for a deep image, which has no
+	// palette.
 	Palette color.Palette
 	// Thumbnail is the TINY chunk, the small preview Deluxe Paint stores alongside
 	// the image. It is nil when the file has none, and also when the one it has
@@ -81,12 +93,22 @@ type ImageWithHeader struct {
 	ColorRanges []ColorRange
 	// Grab is the GRAB chunk, the image's hotspot, and is nil when absent.
 	Grab *image.Point
-	// DPI is the DPI chunk, the intended resolution in dots per inch, and is the
-	// zero point when absent.
-	DPI image.Point
-	// Text holds the text chunks that were present, keyed by chunk ID: "NAME",
-	// "ANNO", "AUTH", "(c) " and "TEXT". It is nil when the file had none.
-	Text map[string]string
+	// DPI is the DPI chunk, the intended resolution, and is nil when absent.
+	DPI *DPI
+	// Text holds the text chunks in the order they appeared.
+	Text []TextChunk
+}
+
+// HAM reports whether the image was decoded as Hold-And-Modify, which is the CAMG
+// bit at the two depths the hardware offered it at rather than the bit alone.
+func (f *File) HAM() bool {
+	return f.ViewMode.HAM() && (f.Header.NPlanes == 6 || f.Header.NPlanes == 8)
+}
+
+// ExtraHalfBrite reports whether the image was decoded as Extra HalfBrite, which is
+// the CAMG bit at the one depth the hardware offered it at rather than the bit alone.
+func (f *File) ExtraHalfBrite() bool {
+	return f.ViewMode.ExtraHalfBrite() && !f.HAM() && f.Header.NPlanes == 6
 }
 
 // pixelMode is how the decoder turns pixel values into colors, decided from the
@@ -126,15 +148,13 @@ type decoder struct {
 	// Metadata gathered while walking the chunks. cmap and tiny hold raw chunk
 	// payloads, since neither can be turned into its final form until the header
 	// is complete, and the thumbnail is only decoded if a caller asks for it.
-	cmap        []byte
-	tiny        []byte
-	bodyID      string
-	ranges      []ColorRange
-	grab        *image.Point
-	dpi         image.Point
-	text        map[string]string
-	haveBitMap  bool
-	haveViewMod bool
+	cmap       []byte
+	tiny       []byte
+	ranges     []ColorRange
+	grab       *image.Point
+	dpi        *DPI
+	text       []TextChunk
+	haveBitMap bool
 }
 
 func init() {
@@ -163,10 +183,14 @@ func init() {
 // A bitmap with a mask plane returns an *image.NRGBA whatever its depth, since a
 // palette index cannot carry transparency. A bitmap with a transparent color index
 // stays *image.Paletted, with that palette entry made fully transparent, as
-// image/gif does.
+// image/gif does. The index is ignored for HAM and deep images.
 //
-// Anything else is an UnsupportedError. Use DecodeExtended to also get the chunk
-// metadata, such as the palette, the color-cycling ranges and the thumbnail.
+// Anything else is an UnsupportedError. Damage after the pixel data is not an error,
+// since the image is already complete. Reads are buffered, so r may be left positioned
+// past the end of the file's FORM.
+//
+// Use DecodeFile to also get the chunk metadata, such as the palette, the
+// color-cycling ranges and the thumbnail.
 func Decode(r io.Reader) (image.Image, error) {
 	d, err := newDecoder(r)
 	if err != nil {
@@ -197,9 +221,9 @@ func DecodeConfig(r io.Reader) (image.Config, error) {
 	}, nil
 }
 
-// DecodeExtended is Decode plus the chunk metadata that no image type can carry. The
-// returned *ImageWithHeader embeds the same image Decode would return.
-func DecodeExtended(r io.Reader) (*ImageWithHeader, error) {
+// DecodeFile is Decode plus the chunk metadata that no image type can carry. The Image
+// of the returned File is the same image Decode would return.
+func DecodeFile(r io.Reader) (*File, error) {
 	d, err := newDecoder(r)
 	if err != nil {
 		return nil, err
@@ -208,7 +232,7 @@ func DecodeExtended(r io.Reader) (*ImageWithHeader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ImageWithHeader{
+	return &File{
 		Image:       img,
 		FormType:    d.formType,
 		Header:      d.hdr,
@@ -254,7 +278,6 @@ func (d *decoder) readHeader() error {
 			return FormatError("no body chunk")
 		}
 		if d.iff.id == idBODY || d.iff.id == idABIT {
-			d.bodyID = d.iff.id
 			break
 		}
 		if err := d.readMetadataChunk(); err != nil {
@@ -267,8 +290,8 @@ func (d *decoder) readHeader() error {
 	return d.configure()
 }
 
-// readMetadataChunk reads whichever chunk the reader is positioned on, ignoring the
-// ones this package has no use for.
+// readMetadataChunk reads whichever chunk before the body the reader is positioned on,
+// ignoring the ones this package has no use for.
 func (d *decoder) readMetadataChunk() error {
 	switch d.iff.id {
 	case idBMHD:
@@ -293,71 +316,57 @@ func (d *decoder) readMetadataChunk() error {
 		}
 		if len(b) >= 4 {
 			d.viewMode = ViewMode(binary.BigEndian.Uint32(b[0:4]))
-			d.haveViewMod = true
 		}
-	case idTINY:
-		b, err := d.iff.payload()
-		if err != nil {
-			return err
-		}
-		d.tiny = b
-	case idGRAB:
-		b, err := d.iff.payload()
-		if err != nil {
-			return err
-		}
-		if len(b) >= 4 {
-			d.grab = &image.Point{X: int(signed16(b[0:2])), Y: int(signed16(b[2:4]))}
-		}
-	case idDPI:
-		b, err := d.iff.payload()
-		if err != nil {
-			return err
-		}
-		if len(b) >= 4 {
-			d.dpi = image.Point{
-				X: int(binary.BigEndian.Uint16(b[0:2])),
-				Y: int(binary.BigEndian.Uint16(b[2:4])),
-			}
-		}
-	case idCRNG, idCCRT, idDRNG:
-		return d.readColorRange()
-	case idNAME, idANNO, idAUTH, idCOPY, idTEXT:
-		b, err := d.iff.payload()
-		if err != nil {
-			return err
-		}
-		if d.text == nil {
-			d.text = make(map[string]string)
-		}
-		// Some writers terminate these; the trailing NUL is not part of the text.
-		d.text[d.iff.id] = string(bytes.TrimRight(b, "\x00"))
+	default:
+		return d.readOptionalChunk()
 	}
-	// Anything else, DPPS included, is skipped by the next call to iff.next.
 	return nil
 }
 
-func (d *decoder) readColorRange() error {
+// readOptionalChunk reads a chunk that has no effect on how the pixels are decoded, so
+// it is safe on either side of the body. One that is malformed or too large to read is
+// ignored, as is any chunk this package has no use for.
+func (d *decoder) readOptionalChunk() error {
+	switch d.iff.id {
+	case idTINY, idGRAB, idDPI, idCRNG, idCCRT, idDRNG, idNAME, idANNO, idAUTH, idCOPY, idTEXT:
+	default:
+		return nil
+	}
+	if d.iff.left > maxChunkPayload {
+		return nil
+	}
 	b, err := d.iff.payload()
 	if err != nil {
 		return err
 	}
-	var (
-		cr ColorRange
-		ok bool
-	)
 	switch d.iff.id {
+	case idTINY:
+		d.tiny = b
+	case idGRAB:
+		if len(b) >= 4 {
+			d.grab = &image.Point{X: int(signed16(b[0:2])), Y: int(signed16(b[2:4]))}
+		}
+	case idDPI:
+		if len(b) >= 4 {
+			d.dpi = &DPI{X: binary.BigEndian.Uint16(b[0:2]), Y: binary.BigEndian.Uint16(b[2:4])}
+		}
 	case idCRNG:
-		cr, ok = parseCRNG(b)
+		d.addColorRange(parseCRNG(b))
 	case idCCRT:
-		cr, ok = parseCCRT(b)
+		d.addColorRange(parseCCRT(b))
 	case idDRNG:
-		cr, ok = parseDRNG(b)
+		d.addColorRange(parseDRNG(b))
+	default:
+		// Some writers terminate these; the trailing NUL is not part of the text.
+		d.text = append(d.text, TextChunk{ID: d.iff.id, Text: string(bytes.TrimRight(b, "\x00"))})
 	}
+	return nil
+}
+
+func (d *decoder) addColorRange(cr ColorRange, ok bool) {
 	if ok {
 		d.ranges = append(d.ranges, cr)
 	}
-	return nil
 }
 
 // configure validates the header and works out the pixel mode, palette, color model
@@ -418,42 +427,51 @@ func (d *decoder) configure() error {
 		if planes == 8 {
 			d.indexBits = ham8IndexBits
 		}
+		d.buildPalette(1 << d.indexBits)
 	case d.viewMode.ExtraHalfBrite() && planes == 6:
-		d.palette = halfBritePalette(d.cmapPalette())
+		d.buildPalette(halfBriteColors)
+		d.palette = HalfBritePalette(d.palette)
+	case d.mode == modePaletted:
+		d.buildPalette(1 << planes)
 	}
 
 	d.bounds = image.Rect(0, 0, w, h)
-	if d.palette == nil {
-		d.palette = d.cmapPalette()
-	}
 	d.finishPalette()
 	d.colorModel = d.model()
 	return nil
 }
 
-// cmapPalette builds the palette from the CMAP chunk, or generates one when the file
-// has none.
-func (d *decoder) cmapPalette() color.Palette {
+// buildPalette builds the n entry palette the pixel values select from, using the CMAP
+// chunk or, for a file with none, an even grayscale ramp. A CMAP may hold fewer entries
+// than that, which are padded with black since a pixel value can name any of them, or
+// more, which no pixel can reach.
+func (d *decoder) buildPalette(n int) {
+	d.palette = make(color.Palette, n)
 	if len(d.cmap) < 3 {
-		return d.generatedPalette()
+		for i := range n {
+			//nolint:gosec // G115: i is below n, so this is at most 255.
+			v := byte(i * 0xff / (n - 1))
+			d.palette[i] = color.NRGBA{R: v, G: v, B: v, A: 0xff}
+		}
+		return
 	}
-	n := len(d.cmap) / 3
-	b := d.cmap[:n*3]
+	b := d.cmap[:len(d.cmap)/3*3]
 	// Files from the original chip set store 4-bit components in the high nibble
 	// of each byte. Repeating the nibble into the low one is what makes an
 	// all-ones component reach 0xff instead of 0xf0. A palette whose components
 	// genuinely are all multiples of 16 is unchanged in appearance either way,
 	// bar the topmost step.
 	scale := isFourBitCMAP(b)
-	pal := make(color.Palette, n)
 	for i := range n {
-		r, g, bl := b[i*3], b[i*3+1], b[i*3+2]
-		if scale {
-			r, g, bl = r|r>>4, g|g>>4, bl|bl>>4
+		c := color.NRGBA{A: 0xff}
+		if len(b) >= (i+1)*3 {
+			c.R, c.G, c.B = b[i*3], b[i*3+1], b[i*3+2]
 		}
-		pal[i] = color.NRGBA{R: r, G: g, B: bl, A: 0xff}
+		if scale {
+			c.R, c.G, c.B = c.R|c.R>>4, c.G|c.G>>4, c.B|c.B>>4
+		}
+		d.palette[i] = c
 	}
-	return pal
 }
 
 // isFourBitCMAP reports whether every component in a CMAP chunk has an empty low
@@ -471,40 +489,9 @@ func isFourBitCMAP(b []byte) bool {
 	return nonZero
 }
 
-// generatedPalette is the palette for a file with no CMAP chunk: an even grayscale
-// ramp, which for a single bitplane is black and white.
-func (d *decoder) generatedPalette() color.Palette {
-	if d.mode == modeDeep {
-		return nil
-	}
-	n := 1 << d.hdr.NPlanes
-	pal := make(color.Palette, n)
-	for i := range n {
-		//nolint:gosec // G115: i is below n, which is at most 256 here.
-		v := byte(i * 0xff / (n - 1))
-		pal[i] = color.NRGBA{R: v, G: v, B: v, A: 0xff}
-	}
-	return pal
-}
-
-// finishPalette pads the palette out to every value the bitplanes can hold, applies
-// the transparent color index, and precomputes the lookup tables the row writers
-// need.
+// finishPalette applies the transparent color index and precomputes the lookup tables
+// the row writers need.
 func (d *decoder) finishPalette() {
-	if d.mode == modeDeep {
-		d.palette = nil
-		return
-	}
-	if n := 1 << d.hdr.NPlanes; len(d.palette) < n {
-		// A pixel value can index any entry the planes can encode, so the
-		// palette has to cover all of them.
-		pal := make(color.Palette, n)
-		copy(pal, d.palette)
-		for i := len(d.palette); i < n; i++ {
-			pal[i] = color.NRGBA{A: 0xff}
-		}
-		d.palette = pal
-	}
 	if d.mode == modePaletted && d.hdr.Masking == MaskHasTransparentColor {
 		// The entry keeps its color and loses only its alpha, so a caller that
 		// wants the index's nominal color can still see it.
@@ -516,9 +503,9 @@ func (d *decoder) finishPalette() {
 	}
 	switch {
 	case d.mode == modeHAM:
-		d.base = make([][3]byte, 1<<d.indexBits)
-		for i := range d.base {
-			c := toNRGBA(d.palette[i])
+		d.base = make([][3]byte, len(d.palette))
+		for i, pc := range d.palette {
+			c := toNRGBA(pc)
 			d.base[i] = [3]byte{c.R, c.G, c.B}
 		}
 	case d.masked:
@@ -583,12 +570,8 @@ func (d *decoder) writeRow(pix []byte, stride, y int, row []uint32, mask []byte)
 		}
 	case d.masked:
 		for x, v := range row {
-			// The palette covers every value the bitplanes can hold, so this
-			// only guards against a CMAP longer than that being indexed past.
-			var c color.NRGBA
-			if int(v) < len(d.nrgba) {
-				c = d.nrgba[v]
-			}
+			// The palette covers every value the bitplanes can hold.
+			c := d.nrgba[v]
 			p := o + x*4
 			pix[p], pix[p+1], pix[p+2] = c.R, c.G, c.B
 			pix[p+3] = mask[x]
@@ -606,11 +589,10 @@ func (d *decoder) writeRow(pix []byte, stride, y int, row []uint32, mask []byte)
 // pixelReader returns the reader the pixel data comes from, wrapping r in the
 // decompressor when the header says the body is compressed.
 func (d *decoder) pixelReader(r io.Reader) io.Reader {
-	br := bufio.NewReader(r)
 	if d.hdr.Compression == CompressionByteRun1 {
-		return newByteRunReader(br)
+		return newByteRunReader(r)
 	}
-	return br
+	return bufio.NewReader(r)
 }
 
 // readBody fills the destination from the body chunk the reader is positioned on.
@@ -630,41 +612,30 @@ func (d *decoder) decode() (image.Image, error) {
 	if err := d.readBody(d.pixelReader(d.iff), pix, stride); err != nil {
 		return nil, err
 	}
-	// Chunks after the body carry no pixel data of their own but do carry the
-	// thumbnail in some writers' output, so the walk continues to the end.
-	for {
-		ok, err := d.iff.next()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return img, nil
-		}
-		if d.iff.id == idCMAP {
-			// A palette after the pixels is not something any writer produces,
-			// but patching it in place keeps the image and the color model
-			// DecodeConfig already reported in agreement.
-			if err := d.repalette(); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err := d.readMetadataChunk(); err != nil {
-			return nil, err
-		}
+	if err := d.readTrailingChunks(); err != nil {
+		return nil, err
 	}
+	return img, nil
 }
 
-// repalette applies a CMAP chunk that followed the body, overwriting the entries of
-// the palette slice the image already shares.
-func (d *decoder) repalette() error {
-	b, err := d.iff.payload()
-	if err != nil {
-		return err
+// readTrailingChunks collects the metadata some writers put after the body. BMHD, CMAP
+// and CAMG are ignored there: they describe pixels that have already been decoded, and
+// DecodeConfig never sees them. A malformed or truncated chunk ends the walk rather
+// than failing it, since the image is complete by now.
+func (d *decoder) readTrailingChunks() error {
+	for {
+		ok, err := d.iff.next()
+		if ok {
+			err = d.readOptionalChunk()
+		}
+		var fe FormatError
+		if errors.As(err, &fe) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil
+		}
+		if err != nil || !ok {
+			return err
+		}
 	}
-	d.cmap = b
-	copy(d.palette, d.cmapPalette())
-	return nil
 }
 
 // decodeThumbnail decodes the TINY chunk, the preview Deluxe Paint stores with the

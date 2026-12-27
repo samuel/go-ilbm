@@ -1,6 +1,9 @@
 package ilbm
 
-import "io"
+import (
+	"bufio"
+	"io"
+)
 
 // byteRunReader decompresses the ByteRun1 scheme, which the PackBits algorithm also
 // uses: a control byte of 0 to 127 introduces that many plus one literal bytes, a
@@ -12,18 +15,17 @@ import "io"
 // run span whatever the caller asks for, which decodes files whose writer ignored the
 // rule and is byte-for-byte identical for every file whose writer did not.
 type byteRunReader struct {
-	r io.Reader
-	// buf holds one control byte or one literal read.
-	buf [128]byte
+	r *bufio.Reader
 	// run is the byte the current repeat run emits, and runLeft is how many
-	// copies of it are still owed. lit is what is left of the current literal.
+	// copies of it are still owed. litLeft is how many bytes of the current
+	// literal are still unread.
 	run     byte
 	runLeft int
-	lit     []byte
+	litLeft int
 }
 
 func newByteRunReader(r io.Reader) *byteRunReader {
-	return &byteRunReader{r: r}
+	return &byteRunReader{r: bufio.NewReader(r)}
 }
 
 func (d *byteRunReader) Read(p []byte) (int, error) {
@@ -37,46 +39,41 @@ func (d *byteRunReader) Read(p []byte) (int, error) {
 			}
 			d.runLeft -= c
 			n += c
-		case len(d.lit) > 0:
-			c := copy(p[n:], d.lit)
-			d.lit = d.lit[c:]
+		case d.litLeft > 0:
+			c, err := io.ReadFull(d.r, p[n:n+min(d.litLeft, len(p)-n)])
+			d.litLeft -= c
 			n += c
+			if err != nil {
+				return n, unexpectedEOF(err)
+			}
 		default:
 			if err := d.nextPacket(); err != nil {
-				if n > 0 {
-					return n, nil
-				}
-				return 0, err
+				return n, err
 			}
 		}
 	}
 	return n, nil
 }
 
-// nextPacket reads one control byte and whatever follows it.
+// nextPacket reads one control byte, and the byte a repeat run repeats.
 func (d *byteRunReader) nextPacket() error {
-	if _, err := io.ReadFull(d.r, d.buf[:1]); err != nil {
+	c, err := d.r.ReadByte()
+	if err != nil {
 		// A clean end of stream between packets is a genuine end of input
 		// here: the caller is asking for more pixels than the body holds, and
 		// only the caller knows how many it needed.
 		return err
 	}
-	switch c := d.buf[0]; {
+	switch {
 	case c == 0x80:
 		// No operation, per the specification.
-		return nil
 	case c > 0x80:
-		if _, err := io.ReadFull(d.r, d.buf[:1]); err != nil {
+		if d.run, err = d.r.ReadByte(); err != nil {
 			return unexpectedEOF(err)
 		}
-		d.run = d.buf[0]
 		d.runLeft = 257 - int(c)
 	default:
-		n := int(c) + 1
-		if _, err := io.ReadFull(d.r, d.buf[:n]); err != nil {
-			return unexpectedEOF(err)
-		}
-		d.lit = d.buf[:n]
+		d.litLeft = int(c) + 1
 	}
 	return nil
 }

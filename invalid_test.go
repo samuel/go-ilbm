@@ -321,21 +321,20 @@ func TestDecodeShortMetadataChunks(t *testing.T) {
 		form: FormILBM, planes: 4, compress: CompressionNone, w: 8, h: 2,
 		palette: colorRamp(16), values: rampValues(8, 2, 16),
 	}
-	ti.extra = []struct {
-		id      string
-		payload []byte
-	}{
+	ti.extra = []extraChunk{
 		{idCAMG, []byte{0x08}},
 		{idGRAB, []byte{0x00}},
 		{idDPI, []byte{0x00}},
 		{idCRNG, []byte{0x00}},
 		{idCCRT, []byte{0x00}},
 		{idDRNG, []byte{0x00}},
+		// A DRNG whose prefix parses but whose record counts overrun the payload.
+		{idDRNG, []byte{8, 24, 0x40, 0x00, 0, 1, 4, 4}},
 		{idTINY, []byte{0x00}},
 	}
-	x, err := DecodeExtended(bytes.NewReader(ti.build()))
+	x, err := DecodeFile(bytes.NewReader(ti.build()))
 	if err != nil {
-		t.Fatalf("DecodeExtended: %v", err)
+		t.Fatalf("DecodeFile: %v", err)
 	}
 	if x.ViewMode != 0 {
 		t.Errorf("ViewMode = %#x, want 0 from a short CAMG", uint32(x.ViewMode))
@@ -371,19 +370,16 @@ func TestDecodeBrokenThumbnail(t *testing.T) {
 				form: FormILBM, planes: 4, compress: CompressionNone, w: 8, h: 2,
 				palette: colorRamp(16), values: rampValues(8, 2, 16),
 			}
-			ti.extra = []struct {
-				id      string
-				payload []byte
-			}{{idTINY, tc.tiny}}
-			x, err := DecodeExtended(bytes.NewReader(ti.build()))
+			ti.extra = []extraChunk{{idTINY, tc.tiny}}
+			x, err := DecodeFile(bytes.NewReader(ti.build()))
 			if err != nil {
-				t.Fatalf("DecodeExtended: %v", err)
+				t.Fatalf("DecodeFile: %v", err)
 			}
 			if x.Thumbnail != nil {
 				t.Errorf("Thumbnail is %v, want it dropped", x.Thumbnail.Bounds())
 			}
-			if x.Bounds().Dx() != 8 || x.Bounds().Dy() != 2 {
-				t.Errorf("bounds are %v, want the image's own", x.Bounds())
+			if x.Image.Bounds().Dx() != 8 || x.Image.Bounds().Dy() != 2 {
+				t.Errorf("bounds are %v, want the image's own", x.Image.Bounds())
 			}
 		})
 	}
