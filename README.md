@@ -198,4 +198,4 @@ Notes
 License
 -------
 
-BSD 3-clause. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
