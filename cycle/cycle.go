@@ -248,7 +248,7 @@ func (a *Animation) newRing(cr ilbm.ColorRange) (ring, bool) {
 // nothing about is also a carrier, holding the color of the palette entry it sits over.
 //
 // The cell numbers are read as offsets within the range rather than as absolute
-// palette entries; see ilbm-format.md, which records that reading as unverified.
+// palette entries; see FORMAT.md, which records that reading as unverified.
 func (a *Animation) applyCells(r *ring, cr ilbm.ColorRange) {
 	n := len(r.slots)
 	for i := range r.targets {

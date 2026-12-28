@@ -188,7 +188,7 @@ Notes
 - The format name `image.Decode` reports for a chunky file is `"pbm"`, which is the
   form type the file itself carries. It is unrelated to netpbm's PBM.
 - Which way a range cycles is documented in
-  [`ilbm-format.md`](ilbm-format.md#color-cycling). Forward moves each color towards a higher palette entry.
+  [`FORMAT.md`](FORMAT.md#12-color-cycling). Forward moves each color towards a higher palette entry.
 - Files from the original Amiga chip set store 4-bit palette components in the high
   nibble of each byte. When every component in a `CMAP` has an empty low nibble, the
   nibble is repeated into the low one, so that an all-ones component reaches 255
